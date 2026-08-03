@@ -3,6 +3,7 @@
 核心与领域代码只依赖这里,**绝不 import 任何厂商 SDK**。接口越窄能塞的实现越多,
 "换模型"从重构降级为加一个类。
 """
+
 from typing import Protocol, runtime_checkable
 
 

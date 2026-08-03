@@ -28,7 +28,7 @@ Baseline: **Python 3.13**, mypy `--strict`, ruff, beartype, pydantic v2 + pydant
 python scripts/scaffold.py <package_name> --target <dir> --domains ingestion retrieval generation agents
 ```
 
-This mirrors `assets/templates/` into a conforming project (src layout, `core/`, `ports/`+`adapters/`, prompts, CLAUDE.md, ADR, `ci.sh`, drift check, smoke/conformance tests) and substitutes `__PACKAGE_NAME__`. When adapting an existing repo, copy from `assets/templates/` by hand — the Python templates use relative imports and `__name__`, so only `pyproject.toml` carries the literal name.
+This mirrors `assets/templates/` into a conforming project (src layout, `core/`, `ports/`+`adapters/`, prompts, CLAUDE.md, ADR, `ci.sh`, drift check, smoke/conformance tests) and substitutes `__PACKAGE_NAME__`. When adapting an existing repo, copy from `assets/templates/` by hand and replace every `__PACKAGE_NAME__` (the Python modules use absolute imports, so the name appears in their import lines too).
 
 Then: `uv sync` once (editable install), and `./ci.sh` (or `make check`) to verify.
 
@@ -40,7 +40,7 @@ Apply the rules below, keep new code strict, and verify structural invariants:
 python scripts/check_conformance.py <project_root>
 ```
 
-It checks the mechanically enforceable invariants (src layout, real package name, claw hook present, `core/__init__.py` empty, `settings.py` is a leaf, **no vendor SDK imported outside `adapters/`**, mypy strict). Everything else is enforced by the gate and by applying the standard.
+It checks the mechanically enforceable invariants (src layout, real package name, claw hook present, `core/__init__.py` empty, `settings.py` is a leaf, **no relative imports inside the package**, **no vendor SDK imported outside `adapters/`**, mypy strict). Everything else is enforced by the gate and by applying the standard.
 
 ## The non-negotiables
 
@@ -50,7 +50,7 @@ Full rationale in `references/standard.md`.
 
 2. **Runtime: beartype via a central switch + claw hook — never hand-applied `@beartype`, never commented out.** Switch is `settings.beartype_on` (default **on**; only production sets `APP_BEARTYPE_ON=false`). Hook at the very top of the package `__init__.py`; `On` strategy when `CI` is set, else `O1`.
 
-3. **beartype import-ordering (top footgun).** The hook only instruments modules imported *after* it, and `sys.modules` caching makes anything loaded before it permanently unchecked. So: before the hook, import only `settings`; `core/settings.py` is a **leaf** (no first-party imports); `core/__init__.py` (and any package on the path from the top `__init__.py` to `settings`) is **empty**. This is automatic for every entry point because importing anything from the package runs `__init__.py` first — *as long as you enter through the package* (`import pkg.X`, `python -m pkg.cli`, console script, `uv run`). Never run a package module as a loose file.
+3. **beartype import-ordering (top footgun).** The hook only instruments modules imported *after* it, and `sys.modules` caching makes anything loaded before it permanently unchecked. So: before the hook, import only `settings`; `core/settings.py` is a **leaf** (no first-party imports); `core/__init__.py` (and any package on the path from the top `__init__.py` to `settings`) is **empty**. This is automatic for every entry point because importing anything from the package runs `__init__.py` first — *as long as you enter through the package* (`import pkg.X`, `python -m pkg.cli`, console script, `uv run`). Never run a package module as a loose file: it loads as `__main__` *before* the hook, so its own defs stay unchecked.
 
 4. **Boundaries: pydantic.** Every value crossing a process boundary (LLM output, tool results, HTTP, files, deserialization) is parsed and validated by a pydantic model at the entry point. Rule: crossing a process boundary → pydantic (validate + coerce); internal contract → beartype.
 
@@ -62,9 +62,11 @@ Full rationale in `references/standard.md`.
 
 ## Structure: src layout, named package, no rootutils
 
-- **Always src layout** (`src/<name>/`) with a **real package name** from day one (never `import src`). **No `rootutils`/`.project-root`** — install editable (`uv sync`) and `import pkg` works everywhere. Find files via `importlib.resources`/`PackageLoader` (package-shipped) and settings+env (root content).
+- **Always src layout** (`src/<name>/`) with a **real package name** from day one (never `import src`). **No `rootutils`, no `sys.path` edits** — install editable (`uv sync`) and `import pkg` works from any CWD (the `.pth` already puts `ROOT/src` on the path).
+- **Finding files is a separate problem from importing.** Package-shipped resources → `importlib.resources`/`PackageLoader`; root-level content (configs/data) → settings + env. The root anchor is `ROOT_DIR` in `core/settings.py` (import it, never recompute it), resolved by walking up **from `Path.cwd()`** (cwd itself included) for a **`.project-root`** marker file at the repo root. That marker is not rootutils returning — it is an inert file read with `is_file()`, unrelated to import resolution; it beats `pyproject.toml` because in a monorepo every subpackage has one and the upward walk would stop at the *package* root, not the *repo* root. **Not found → `RuntimeError`, never a silent fallback to `Path.cwd()`** (that would make `ROOT_DIR` "wherever you happened to be"). Escape hatch: `APP_ROOT_DIR` — required when running outside the project tree (wheel/container), and deliberately **not** a `Settings` field, since `ROOT_DIR` is needed before `Settings()` is constructed, so `settings.py` reads it with `os.getenv` directly. The marker lives at the repo root and so never ships in the wheel; that is intended.
+- **Absolute imports inside the package** (`from pkg.core.settings import settings`); relative imports (`from .x`, `from ..x`) are banned and checked. A relative import dies the moment a package file is run loose (`python src/pkg/cli.py` — PyCharm's default right-click Run); the absolute form survives both that and `python -m pkg.cli`, and it carries its own coordinates so every import says where the symbol lives. Still enter through the package (`python -m pkg.cli`) — see rule 3.
 - **All reusable logic in `src/<pkg>/`**, even if only `scripts/`/`tests/` call it (maximizes beartype coverage). Test-only scaffolding stays in `tests/`.
-- **`core/`** = cross-cutting infra: `settings.py` (pydantic-settings, leaf), `paths.py`, `logging.py` (`setup_logging()` once at the entry; library code only `getLogger`; `log_provenance()` + `SENSITIVE_FIELDS` keep payloads out of logs), `prompts.py`.
+- **`core/`** = cross-cutting infra: `settings.py` (pydantic-settings, leaf; also the single source of `ROOT_DIR`/`DATA_DIR`/`LOG_DIR` and `resource_path()`), `logging.py` (`setup_logging()` once at the entry; library code only `getLogger`; `log_provenance()` + `SENSITIVE_FIELDS` keep payloads out of logs), `prompts.py`.
 - **`ports/` + `adapters/`** = the model-agnostic seam (rule 5).
 - **`configs/settings.yaml`** merged into `Settings` via `YamlConfigSettingsSource` (typed replacement for Hydra config files). **`prompts/` inside the package**, loaded by `PackageLoader`, shipped in the wheel.
 
@@ -101,3 +103,4 @@ The model-agnostic layer, ADRs, and drift guards are real overhead — overkill 
 - `assets/templates/` — exact boilerplate, mirroring a project layout; `__PACKAGE_NAME__` is the only placeholder. Includes `ports/`+`adapters/` (model-agnostic seam), `ci.sh`, `CLAUDE.md`, `docs/adr/`, `scripts/check_drift.py`, and smoke/conformance tests.
 - `scripts/scaffold.py` — generate a conforming new project.
 - `scripts/check_conformance.py` — verify structural invariants (incl. zero-SDK-outside-adapters).
+- `ci.sh` — this skill's own gate: run `./ci.sh` in the skill directory to hold `scripts/` to the very rules this standard prescribes (`ruff format --check` + `ruff check` + `mypy --strict`), reading them straight out of `assets/templates/pyproject.toml` so there is no second config to drift. Tools come from `uvx`, so no preinstall and no accidental global/Anaconda toolchain. Run it after touching either script.

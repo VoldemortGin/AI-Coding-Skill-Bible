@@ -3,9 +3,11 @@
 claw hook 只对其安装之后导入的模块生效,所以本文件必须最先执行;
 hook 之前只能导入 settings(叶子)——不要导入任何想被检查的一方模块。
 """
+
 import os
 
-from .core.settings import settings  # 叶子;有意在 hook 之前导入(本身不被检查)
+# 叶子;有意在 hook 之前导入(本身不被检查)
+from __PACKAGE_NAME__.core.settings import settings
 
 if settings.beartype_on:
     from beartype import BeartypeConf, BeartypeStrategy

@@ -2,9 +2,10 @@
 
 不装 SDK、不连网也能跑通主链路并通过测试;同输入同输出,不被随机性污染。
 """
+
 import hashlib
 
-from ..ports.protocols import Embedder, LLM, Reranker
+from __PACKAGE_NAME__.ports.protocols import LLM, Embedder, Reranker
 
 
 class MockLLM:

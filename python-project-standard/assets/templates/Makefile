@@ -2,8 +2,8 @@ check:                    # 完整门禁(唯一正确性判据);也可直接 ./c
 	./ci.sh
 
 dev-test:                 # 本地快速迭代:beartype 走 O1
-	pytest
+	uv run pytest
 
 fmt:
-	ruff format .
-	ruff check --fix .
+	uv run ruff format .
+	uv run ruff check --fix .

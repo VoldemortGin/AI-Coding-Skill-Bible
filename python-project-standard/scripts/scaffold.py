@@ -5,11 +5,12 @@
     python scaffold.py <package_name> [--target DIR] [--domains a b c]
 
 例:
-    python scaffold.py myrag --target ~/code/myrag --domains ingestion retrieval generation agents
+    python scaffold.py myrag --target ~/code/myrag --domains ingestion retrieval
 
 整树镜像 assets/templates/(src_pkg → src/<package>),替换 __PACKAGE_NAME__,
 并创建可导航的领域骨架。之后:cd 进项目 → `uv sync` → `./ci.sh`。
 """
+
 from __future__ import annotations  # 此脚本独立运行,不属于受检包
 
 import argparse
@@ -52,7 +53,8 @@ def scaffold(package: str, target: Path, domains: list[str]) -> None:
     for d in domains:
         (pkg_dir / d).mkdir(parents=True, exist_ok=True)
         (pkg_dir / d / "__init__.py").write_text(
-            f"# 领域:{d}。可 re-export 公共 API(此包在 beartype hook 之后导入,被检查)。\n",
+            f"# 领域:{d}。可 re-export 公共 API"
+            "(此包在 beartype hook 之后导入,被检查)。\n",
             encoding="utf-8",
         )
 
@@ -71,7 +73,9 @@ def scaffold(package: str, target: Path, domains: list[str]) -> None:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="按 python-project-standard 生成项目骨架。")
+    ap = argparse.ArgumentParser(
+        description="按 python-project-standard 生成项目骨架。"
+    )
     ap.add_argument("package", help="包名(合法 Python 标识符,如 myrag)")
     ap.add_argument("--target", default=".", help="目标目录(默认当前)")
     ap.add_argument(

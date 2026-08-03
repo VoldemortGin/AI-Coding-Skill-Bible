@@ -2,9 +2,10 @@
 
 业务代码不写裸厂商名,只调 make_*();切换实现 = 改一个 env。
 """
-from ..adapters.mock import MockEmbedder, MockLLM
-from ..core.settings import settings
-from .protocols import Embedder, LLM
+
+from __PACKAGE_NAME__.adapters.mock import MockEmbedder, MockLLM
+from __PACKAGE_NAME__.core.settings import settings
+from __PACKAGE_NAME__.ports.protocols import LLM, Embedder
 
 
 def make_llm() -> LLM:
@@ -12,7 +13,9 @@ def make_llm() -> LLM:
         case "mock":
             return MockLLM()
         case "openai":
-            from ..adapters.openai_llm import OpenAILLM  # lazy import SDK
+            # lazy import:只有选了该 provider 才碰 SDK
+            from __PACKAGE_NAME__.adapters.openai_llm import OpenAILLM
+
             return OpenAILLM()
         case other:
             raise ValueError(f"未知 llm_provider: {other!r}")

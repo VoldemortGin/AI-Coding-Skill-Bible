@@ -4,10 +4,10 @@
 引用失效即 CI 红——把"文档骗了 AI"这个最大隐性成本装上真实性保险丝。
 最小实现做路径存在性;可扩展到符号级反射解析(改名/删除即红)。
 """
+
 from __future__ import annotations
 
 import re
-import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent

@@ -1,12 +1,20 @@
 [project]
 name = "__PACKAGE_NAME__"
+version = "0.1.0"
+description = "按 python-project-standard 生成的项目。"
+readme = "README.md"
 requires-python = ">=3.13"
 dependencies = ["pydantic", "pydantic-settings[yaml]", "beartype", "jinja2"]
 
 [project.optional-dependencies]
-dev = ["mypy", "ruff", "pytest", "hypothesis"]
-# 厂商 SDK 进可选 extras:核心/测试不依赖,装了才用
+# 厂商 SDK 进可选 extras:真正的可选运行时特性,核心/测试不依赖,装了才用
 openai = ["openai"]
+
+[dependency-groups]
+# 开发工具不是本包的运行时特性,进 PEP 735 组:裸 `uv sync` 默认装 dev 组
+# openai 在此出现是为了让 mypy 能真类型检查 adapters/ 里的示例 adapter;
+# 运行时依旧只有选了该 provider 才需要(见 optional-dependencies)。
+dev = ["mypy", "ruff", "pytest", "hypothesis", "openai"]
 
 [build-system]
 requires = ["hatchling"]
@@ -22,7 +30,7 @@ strict = true
 warn_unreachable = true
 
 [tool.ruff]
-target-version = "py314"
+target-version = "py313"
 src = ["src", "tests"]
 
 [tool.ruff.lint]

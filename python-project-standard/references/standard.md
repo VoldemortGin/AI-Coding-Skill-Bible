@@ -45,7 +45,7 @@ AI agent 自主编码的瓶颈是**反馈信号的质量**。动态 Python 信�
 - 泛型必须参数化:`list[str]` 而非裸 `list`,`dict[str, int]` 而非裸 `dict`。
 - 类型别名用 PEP 695 的 `type` 语句:`type UserId = int`(不用 `TypeAlias`)。
 - `# type: ignore` 必须带**错误码和理由**(`# type: ignore[arg-type]  # 原因…`),视为待还的技术债;`--strict` 下失效的 ignore 会直接报错,升级依赖时记得清理。
-- `__init__.py` 的转发要显式(`from .x import y as y` 或 `__all__`),否则 `no-implicit-reexport` 下别人 import 不到。
+- `__init__.py` 的转发要显式(`from myproj.retrieval.reranking import Reranker as Reranker` 或 `__all__`),否则 `no-implicit-reexport` 下别人 import 不到。注意仍是绝对导入(§7.1)。
 
 新代码从严无例外。若并入存量代码,用 `[[tool.mypy.overrides]]` 按模块临时降级。
 
@@ -63,9 +63,9 @@ claw hook 只 instrument 它**安装之后**才被 import 的模块,已 import �
 
 1. **hook 必须在 `__init__.py` 最顶部安装**,后续导入的子模块才会被检查。
 2. **hook 之前的 import 面要最小**:在它之前只能导入 `settings`。因此 `core/settings.py` 必须是**叶子模块**——只依赖标准库 + 第三方配置库(pydantic-settings、PyYAML),**不 import 任何想被检查的一方代码**。第三方依赖不受此约束。
-3. **`core/__init__.py` 必须保持空**:导入 settings 会先经过它,若在此 re-export `paths`/`logging`/`prompts`,这些会在 hook 之前被导入、从而漏检。
+3. **`core/__init__.py` 必须保持空**:导入 settings 会先经过它,若在此 re-export `logging`/`prompts`,这些会在 hook 之前被导入、从而漏检。
 
-> **为什么放 `__init__.py` 就够,不用在每个入口重复装 hook:** 任何对 `myproj` 的导入都会**先**执行 `myproj/__init__.py`,所以它是所有调用路径上唯一、保证最先跑的钩子点——cli、scripts、tests、别的包导入它,都自动覆盖。**前提是"从包进入"**:用 `import myproj.X` / `python -m myproj.cli` / console_script / `uv run`。**别直接跑散文件**(`python src/myproj/cli.py`)——那样不会触发包的 `__init__.py`(hook 不装),相对导入也会坏。另外 hook 进程内只装一次:pre-hook 加载过的模块会被 `sys.modules` 缓存、整个进程不再被检查,所以 pre-hook 面要严格只有 settings。
+> **为什么放 `__init__.py` 就够,不用在每个入口重复装 hook:** 任何对 `myproj` 的导入都会**先**执行 `myproj/__init__.py`,所以它是所有调用路径上唯一、保证最先跑的钩子点——cli、scripts、tests、别的包导入它,都自动覆盖。**前提是"从包进入"**:用 `import myproj.X` / `python -m myproj.cli` / console_script / `uv run`。**别直接跑散文件**(`python src/myproj/cli.py`)——包内绝对导入(§7.1)让散文件跑法不再崩,`__init__.py` 也照样被触发、hook 照样装上,但**那个入口文件自身是以 `__main__` 身份在 hook 之前加载的,它自己定义的函数不被 instrument**,而且同一份代码会以 `__main__` 和 `myproj.cli` 两个身份各存在一份。所以散文件跑法只是"能跑",不是"该跑"。另外 hook 进程内只装一次:pre-hook 加载过的模块会被 `sys.modules` 缓存、整个进程不再被检查,所以 pre-hook 面要严格只有 settings。
 
 ### 三档策略(利用"开发测试可以慢"这个容忍度)
 
@@ -136,12 +136,19 @@ beartype **只能检查实际执行到的路径**,所以它的有效性 = 测试
 
 布局参考 lightning-hydra-template,但**去掉 Hydra**(理由见 §7.4),配置走 pydantic-settings。
 
-### 7.1 src 布局 + 真实包名,不需要 rootutils
+### 7.1 src 布局 + 真实包名;不用 rootutils,但用 `.project-root` 锚仓库根
 
 - **永远用 src 布局**(`src/<name>/`):PyPA 推荐,强制"装了才能测",能抓打包 bug。
 - **一开始就给包起真名,自用也别叫 `import src`。** 自用 vs 上 PyPI 的唯一区别只是这个名字取项目名还是发行名;布局和导入路径都不变,以后抽库/上架零改动。
-- **不需要 `.project-root` / `rootutils`。** 那是 lightning-hydra-template 把 `src` 当包、且不安装就 `python src/train.py` 的产物,所以要改 `sys.path`。我们**把包装上**(editable),装完 `import myproj` 在任何 CWD 都能用,`pytest`、`scripts/` 里的脚本也都能 import 到。给可安装的包用 rootutils 改路径是反模式。
-- **找文件**与 import 无关:包内自带资源用 `importlib.resources` / `PackageLoader`;根级内容(configs/data)走 settings + 环境变量;若想要 dev 下 CWD 无关的根锚点,用一个 8 行的"向上找 `pyproject.toml`"即可(见附录 `settings.py` 的 `_find_project_root`),无需 rootutils 也无需自定义标记文件。部署时一律以环境变量显式指定路径。
+- **不需要 rootutils,也不碰 `sys.path`。** rootutils 那套是 lightning-hydra-template 把 `src` 当包、且不安装就 `python src/train.py` 的产物,所以非改 `sys.path` 不可。我们**把包装上**(editable),`uv sync` 写下的 `.pth` 已经把 `ROOT/src` 加进解释器路径,装完 `import myproj` 在任何 CWD 都能用(实测 `cd /` 也能 import),`pytest`、`scripts/` 里的脚本同理。给可安装的包用 rootutils 改路径是反模式。
+- **包内一律绝对导入 `from myproj.X import Y`,禁止相对导入(`from .x` / `from ..x`)。** 相对导入要求模块必须"从包进入"才能解析;一旦有人把包内文件当散文件直接跑(`python src/myproj/cli.py`——**PyCharm 里对包内文件右键 Run 就是这个模式**),Python 不知道它的父包,立刻 `ImportError: attempted relative import with no known parent package`。绝对导入在包已 editable 安装的前提下,`python -m myproj.cli` 与散文件跑法**都能工作**(散文件跑法下 hook 照样装上,只有那个入口文件自身不被 instrument,见 §3),抗造得多。另一层收益是**命名即定位**(§7.9):`from myproj.retrieval.reranking import Reranker` 自带完整坐标,AI 和人一眼就知道这个符号来自哪个包的哪里;`from ..ports.protocols import LLM` 则必须先知道"我在哪"才能算出"它在哪"。由 `check_conformance.py` 机械检查。包外(`scripts/`、`tests/`、notebooks)本来就不是包,同样只能绝对导入(§7.8)。
+- **找文件**与 import 无关,是另一件事:包内自带资源用 `importlib.resources` / `PackageLoader`;根级内容(configs/data)走 settings + 环境变量。根锚点由 `core/settings.py` 的公开常量 **`ROOT_DIR`** 统一提供(见附录),全项目一律 `from myproj.core.settings import ROOT_DIR`,不要在别处再算一次。
+
+- **根锚点用仓库根标记文件 `.project-root`,不用 `pyproject.toml`。** 这**不是**把 rootutils 请回来——上一条仍然成立:不装 rootutils、不写 `sys.path`,`.project-root` 只是个被 `is_file()` 读一下的空标记,与 import 解析毫无关系。选它的理由是 `pyproject.toml` 定位不准:monorepo 下每个子包都有一个,"向上找第一个"会停在**包根**而不是**仓库根**;`.project-root` 只放在仓库根,语义唯一。
+  - 从 **`Path.cwd()`** 向上找(不是从 `__file__`),`cwd` 自身也参与匹配——在仓库根运行时锚就在当前目录。代价是**必须在项目树内运行**;树外运行(wheel/容器)用环境变量兜底。
+  - **找不到就抛 `RuntimeError`,绝不静默退回 `Path.cwd()`**:静默退回会让 `ROOT_DIR` 变成"你碰巧在哪",`DATA_DIR`/`LOG_DIR`/yaml 路径跟着一起错,而且错得无声。宁可启动即炸。
+  - 逃生口是环境变量 **`APP_ROOT_DIR`**:设了就直接用它,跳过向上查找。注意它**不是 `Settings` 的字段**——`ROOT_DIR` 在 `Settings` 实例化之前就要用到(`yaml_file` / `data_dir` / `log_dir` 的默认值都依赖它),所以只能由 `settings.py` 直接 `os.getenv` 读;`APP_` 前缀只是与 `Settings` 的 `env_prefix` 视觉一致,不代表它走 pydantic-settings 那条链路。
+  - `.project-root` 在仓库根,而 wheel 只打 `src/<pkg>`,所以它**不进 wheel**——这是预期的:wheel 部署本就该用 `APP_ROOT_DIR` 显式指定,不要试图把标记文件塞进包里。
 
 **开发期怎么跑(editable 安装是一次性的)**
 
@@ -173,8 +180,7 @@ uv run pytest                 # 跑测试,同样实时
 
 通用东西一处定义、处处调用,避免重复甚至出错。放 `core/`:
 
-- **`settings.py`** —— pydantic-settings `Settings`,环境变量 + `.env` + `configs/*.yaml` 的统一入口。**必须是 beartype 叶子**(§3)。
-- **`paths.py`** —— 类型化路径:包内自带资源用 `importlib.resources`;运行期可写目录从 settings 取。
+- **`settings.py`** —— pydantic-settings `Settings`,环境变量 + `.env` + `configs/*.yaml` 的统一入口;同时是全局常量与路径的唯一来源:根锚点 `ROOT_DIR`、运行期可写目录 `DATA_DIR`/`LOG_DIR`(从 settings 取),以及包内自带资源定位 `resource_path()`(用 `importlib.resources`)。**必须是 beartype 叶子**(§3)——它只依赖标准库(`pathlib`、`importlib.resources`)+ pydantic,叶子约束禁的是 import 一方模块,标准库/第三方不受限。
 - **`logging.py`** —— 定义 `setup_logging()`(唯一来源)。**库代码只 `logging.getLogger(__name__)`**,绝不在别处配置日志;`setup_logging()` 由入口启动时调用一次,幂等。
 - **`prompts.py`** —— 提示词加载轮子(§7.5)。
 - **`core/__init__.py` 保持空**(§3 铁律 3)。
@@ -212,9 +218,8 @@ repo/
 │       │   └── rag/
 │       │       └── answer.md
 │       ├── core/
-│       │   ├── __init__.py   #   必须为空(否则 paths/logging/prompts 会在 hook 前被导入)
-│       │   ├── settings.py   #   Settings(env + .env + configs/*.yaml)—— 叶子模块
-│       │   ├── paths.py      #   类型化 Paths:包内资源 vs 运行期可写目录分开
+│       │   ├── __init__.py   #   必须为空(否则 logging/prompts 会在 hook 前被导入)
+│       │   ├── settings.py   #   Settings(env + .env + configs/*.yaml)+ ROOT_DIR/DATA_DIR/LOG_DIR + resource_path() —— 叶子模块
 │       │   ├── logging.py    #   定义 setup_logging();库代码只 getLogger
 │       │   └── prompts.py    #   提示词加载轮子:render_prompt / get_prompt
 │       ├── <domain>/        # 业务模块:retriever / chunker / agent ...
@@ -223,6 +228,7 @@ repo/
 ├── tests/
 │   ├── conftest.py          # 测试专属 fixtures —— 留这里,不进 src/
 │   └── ...
+├── .project-root            # 仓库根标记(空标记文件);ROOT_DIR 从 CWD 向上找它,别删
 ├── .env.example
 ├── .pre-commit-config.yaml
 ├── pyproject.toml
@@ -282,7 +288,7 @@ setup_logging()
 - **可嵌套到 3–4 层**:`src/<pkg>/<domain>/<subdomain>/<module>.py`。别为深而深——叶子模块要有实质内容,避免每层只有一个文件的"洋葱"。
 - **叶子包形状一致**:每个领域叶子包可含 `models.py`(该领域的 pydantic 契约)、实现模块、`__init__.py`(thin re-export 公共 API)。这样 agent 在任何包内都知道去哪找。
 - **数据契约的位置**:跨领域共享的 pydantic 模型放顶层 `schemas/`;领域私有的放该领域包内 `models.py`。
-- **`core/` 只放基础设施**(settings/logging/paths/prompts),不掺业务。
+- **`core/` 只放基础设施**(settings/logging/prompts),不掺业务。
 - **__init__ 与 beartype**:深化后**只有 `core/__init__.py`(以及从顶层 `__init__.py` 到 settings 路径上的任何包)必须为空**;其余子包 `__init__.py` 在 hook 之后导入,可以 re-export 公共 API——这反而**助于导航**(`from myproj.retrieval import Reranker`)。
 
 示例(RAG/agent,按需裁剪):
@@ -292,7 +298,7 @@ src/myproj/
 ├── __init__.py              # beartype hook
 ├── core/                    # 跨切面基础设施(非业务)
 │   ├── __init__.py          #   空
-│   ├── settings.py  paths.py  logging.py  prompts.py
+│   ├── settings.py  logging.py  prompts.py
 ├── prompts/                 # 提示词资源(随包出厂)
 │   └── rag/answer.md
 ├── schemas/                 # 跨领域共享的 pydantic 数据契约
@@ -354,6 +360,7 @@ Prompt 是软约束,温度/越狱/长上下文都能绕过;只有沉到代码的
 
 - **加宽的零警告门(`ci.sh`)。** 一条 `set -euo pipefail` 脚本串起:ruff + mypy `--strict` + 文档漂移 + beartype On 测试 + 冒烟 + **warnings-as-errors**(pytest `filterwarnings=["error"]`);任一项非零即没完成。人和 agent 共用同一条判据,用 pre-push hook 钉死。
 - **漂移守卫(`scripts/check_drift.py`)。** 描述代码的文档带 `covers:` 元数据,被覆盖的路径失效即 CI 红——AI 开发最大的隐性成本是"上下文骗了它",给输入端装真实性保险丝。可扩展到符号级反射(改名/删除即红)。
+- **本规范自己的工具脚本也受同一条门约束(`python-project-standard/ci.sh`)。** 在 skill 目录跑 `./ci.sh`,对 `scripts/`(`scaffold.py` / `check_conformance.py`)执行 `ruff format --check` + `ruff check` + `mypy --strict`。规则不另立一份——`--config` / `--config-file` 直接指向 `assets/templates/pyproject.toml`,即被 scaffold 出去的项目所用的同一份配置,两边不可能各自漂移。工具经 `uvx` 拉隔离副本,干净机器免预装,也不会误用全局/Anaconda 那份。教一套做另一套是规范腐烂的起点,所以这件事交给机器而不是自觉。
 - **自描述工件从真实代码派生。** 架构/拓扑图从真实接线内省派生而非手画;手维护的图必然腐烂,而腐烂的图比没有更危险——会自信地误导后续 agent。
 - **分层上下文,而非一份大文档读到底(`CLAUDE.md`)。** 根级只放"路由表"(硬约束 + 去哪找)、领域子树放就近的简短契约、深挖文档靠 grep、生成物单独成区并 git-ignore。上下文窗口稀缺,"什么都塞"稀释信号。
 
@@ -376,16 +383,32 @@ Prompt 是软约束,温度/越狱/长上下文都能绕过;只有沉到代码的
 > 确保 beartype / pydantic 为支持 **Python 3.13** 的版本。
 > 一次性安装本项目自身(editable):`uv sync`;之后改 src/ 即时生效,只有改依赖才需重新同步。
 
+**开发工具进 `[dependency-groups]`,厂商 SDK 进 `[project.optional-dependencies]`**——这两处别混。
+`dev` 是开发环境的工具链,不是本包对外的可选运行时特性:放 extras 会逼所有人 `uv sync --extra dev`,
+少打一次参数门就跑不起来;放 PEP 735 的 `dependency-groups`,**裸 `uv sync` 默认就装 `dev` 组**,
+`./ci.sh` 开箱即绿,而这些工具也不会泄进下游安装本包的用户。反过来,`openai` 这类厂商 SDK
+是真正的可选运行时特性(选了该 provider 才需要),必须留在 extras 里。
+
 ### `pyproject.toml`
 
 ```toml
 [project]
 name = "myproj"
+version = "0.1.0"
+description = "按 python-project-standard 生成的项目。"
+readme = "README.md"
 requires-python = ">=3.13"
 dependencies = ["pydantic", "pydantic-settings[yaml]", "beartype", "jinja2"]
 
 [project.optional-dependencies]
-dev = ["mypy", "ruff", "pytest", "hypothesis"]
+# 厂商 SDK 进可选 extras:真正的可选运行时特性,核心/测试不依赖,装了才用
+openai = ["openai"]
+
+[dependency-groups]
+# 开发工具不是本包的运行时特性,进 PEP 735 组:裸 `uv sync` 默认装 dev 组
+# openai 在此出现是为了让 mypy 能真类型检查 adapters/ 里的示例 adapter;
+# 运行时依旧只有选了该 provider 才需要(见 optional-dependencies)。
+dev = ["mypy", "ruff", "pytest", "hypothesis", "openai"]
 
 [build-system]
 requires = ["hatchling"]
@@ -393,7 +416,7 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/myproj"]
-# hatchling 默认把包目录下的非 .py 文件(如 prompts/*.md)一并打进 wheel,无需额外配置
+# hatchling 默认把包目录下的非 .py 文件(如 prompts/*.md)一并打进 wheel
 
 [tool.mypy]
 python_version = "3.13"
@@ -401,7 +424,7 @@ strict = true
 warn_unreachable = true
 
 [tool.ruff]
-target-version = "py314"
+target-version = "py313"
 src = ["src", "tests"]
 
 [tool.ruff.lint]
@@ -410,7 +433,13 @@ select = ["E", "F", "I", "UP", "ANN", "B", "SIM", "RUF"]
 [tool.pytest.ini_options]
 addopts = "-q --import-mode=importlib"
 testpaths = ["tests"]
+filterwarnings = ["error"]   # warnings-as-errors;已知噪声依赖再逐条 ignore
 ```
+
+`version` 不是可选的:`[project]` 表在场时 hatchling 会硬性要求 `version`(或把它列进
+`project.dynamic`),缺了 **`uv sync` 直接失败**。`target-version` 必须与 `requires-python`
+的下界、`[tool.mypy] python_version` 三者一致——ruff 要按**最低支持版本**判 `UP` 类规则,
+写高了会建议你用低版本跑不了的语法。
 
 ### `src/myproj/__init__.py`
 
@@ -420,9 +449,11 @@ testpaths = ["tests"]
 claw hook 只对其安装之后导入的模块生效,所以本文件必须最先执行;
 hook 之前只能导入 settings(叶子)——不要导入任何想被检查的一方模块。
 """
+
 import os
 
-from .core.settings import settings  # 叶子;有意在 hook 之前导入(本身不被检查)
+# 叶子;有意在 hook 之前导入(本身不被检查)
+from myproj.core.settings import settings
 
 if settings.beartype_on:
     from beartype import BeartypeConf, BeartypeStrategy
@@ -439,18 +470,24 @@ if settings.beartype_on:
 
 ```python
 # 必须保持空。
-# 导入 settings(叶子)会先经过本文件;若在此 re-export paths / logging / prompts,
+# 导入 settings(叶子)会先经过本文件;若在此 re-export logging / prompts,
 # 它们会在 beartype claw hook 安装前被导入,从而漏掉运行时类型检查。
 ```
 
 ### `src/myproj/core/settings.py`
 
 ```python
-"""全局配置与环境变量的唯一来源:环境变量 + .env + configs/settings.yaml。
+"""全局配置、常量与路径的唯一来源:环境变量 + .env + configs/settings.yaml。
+
+根锚点 ROOT_DIR、运行期可写目录 DATA_DIR / LOG_DIR、包内资源定位 resource_path()
+全部在此定义;其他模块一律从这里导入,不要自己再算一次项目根。
 
 beartype 叶子约束:本模块不得 import 任何本项目内、希望被检查的模块。
 只依赖标准库 + pydantic / pydantic-settings(第三方依赖不受叶子约束限制)。
 """
+
+import os
+from importlib.resources import files
 from pathlib import Path
 
 from pydantic import BaseModel
@@ -463,18 +500,30 @@ from pydantic_settings import (
 
 
 def _find_project_root() -> Path:
-    """向上找 pyproject.toml 作为项目根,仅用于 dev 下 CWD 无关的默认路径。
+    """从 CWD 逐级向上找标记文件 .project-root,定位仓库根。
 
-    找不到(如非 editable 的 wheel 部署)则退回当前工作目录;
-    部署应以环境变量(APP_*)显式指定路径,不依赖此函数。
+    用专用标记而不是 pyproject.toml:monorepo 下每个子包都有 pyproject.toml,
+    向上找会停在子包根;.project-root 只放在仓库根,"向上找第一个"天然停对地方。
+
+    找不到即抛错,绝不静默退回 Path.cwd() —— 那会让 ROOT_DIR 变成"你碰巧在哪"。
+    非源码部署(wheel / 容器)或需要在项目树外运行时,用 APP_ROOT_DIR 显式指定。
+    注意 APP_ROOT_DIR 不是 Settings 的字段(ROOT_DIR 在 Settings 实例化之前就要用),
+    只能在这里直接 os.getenv 读;前缀 APP_ 只是与 Settings 的 env_prefix 保持一致。
     """
-    for parent in Path(__file__).resolve().parents:
-        if (parent / "pyproject.toml").is_file():
+    if env_root := os.getenv("APP_ROOT_DIR"):
+        return Path(env_root).resolve()
+    cwd = Path.cwd()
+    # cwd 自身必须参与匹配:在仓库根运行时,锚就在当前目录而不在 parents 里
+    for parent in [cwd, *cwd.parents]:
+        if (parent / ".project-root").is_file():
             return parent
-    return Path.cwd()
+    raise RuntimeError(
+        f"未找到仓库根标记文件 .project-root(已从 {cwd} 逐级向上找到文件系统根)。\n"
+        "请在项目树内运行,或设 APP_ROOT_DIR=<仓库根绝对路径> 显式指定根目录。"
+    )
 
 
-_ROOT = _find_project_root()
+ROOT_DIR: Path = _find_project_root()
 
 
 # —— 复杂全局变量用嵌套模型表达,yaml / env 都能填 ——
@@ -485,20 +534,24 @@ class RetrieverConfig(BaseModel):
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
-        env_prefix="APP_",                  # APP_IS_DEBUG、APP_BEARTYPE_ON ...
-        env_nested_delimiter="__",          # APP_RETRIEVER__TOP_K 覆盖嵌套字段
+        env_prefix="APP_",  # APP_IS_DEBUG、APP_BEARTYPE_ON ...
+        env_nested_delimiter="__",  # APP_RETRIEVER__TOP_K 覆盖嵌套字段
         env_file=".env",
         env_file_encoding="utf-8",
-        yaml_file=_ROOT / "configs" / "settings.yaml",
+        yaml_file=ROOT_DIR / "configs" / "settings.yaml",
         extra="ignore",
     )
 
-    is_debug: bool = False              # 日志级别、prompt 缓存等(与 beartype 解耦)
-    beartype_on: bool = True            # 运行时类型检查总开关;仅生产设 APP_BEARTYPE_ON=false
+    is_debug: bool = False  # 日志级别、prompt 缓存等(与 beartype 解耦)
+    beartype_on: bool = True  # 运行时类型检查总开关;仅生产设 APP_BEARTYPE_ON=false
+
+    # provider 选择(唯一装配缝按 env 切换;默认 mock,离线/CI 可跑)
+    llm_provider: str = "mock"
+    embedder_provider: str = "mock"
 
     # 运行期可写目录(默认锚定项目根;部署可用 APP_*_DIR 覆盖)
-    data_dir: Path = _ROOT / "data"
-    log_dir: Path = _ROOT / "logs"
+    data_dir: Path = ROOT_DIR / "data"
+    log_dir: Path = ROOT_DIR / "logs"
 
     # 复杂结构化配置(来自 configs/settings.yaml,可被 env 覆盖)
     retriever: RetrieverConfig = RetrieverConfig()
@@ -523,6 +576,19 @@ class Settings(BaseSettings):
 
 
 settings = Settings()
+
+_PKG = __name__.split(".")[0]  # 顶层包名,重命名安全
+
+DATA_DIR: Path = settings.data_dir
+LOG_DIR: Path = settings.log_dir
+
+
+def resource_path(relative: str) -> Path:
+    """包内自带资源的路径(假设文件系统安装,如 Docker/服务器部署)。
+
+    zip 安装场景请改用 importlib.resources.as_file 上下文管理器。
+    """
+    return Path(str(files(_PKG))) / relative
 ```
 
 ### `configs/settings.yaml`
@@ -543,17 +609,18 @@ retriever:
 dev(editable)与生产(wheel)行为一致,不依赖 CWD 或项目根。
 约定:render_prompt("rag/answer", ...) 对应 <pkg>/prompts/rag/answer.md。
 """
+
 from jinja2 import Environment, PackageLoader, StrictUndefined
 
-from .settings import settings
+from myproj.core.settings import settings
 
 _PKG = __name__.split(".")[0]  # 顶层包名,重命名安全
 _loader = PackageLoader(_PKG, "prompts")
 _env = Environment(
     loader=_loader,
-    undefined=StrictUndefined,                      # 缺变量直接报错,而非静默空串
-    autoescape=False,                               # 提示词不是 HTML
-    cache_size=0 if settings.is_debug else 400,     # dev 不缓存,改了即时生效
+    undefined=StrictUndefined,  # 缺变量直接报错,而非静默空串
+    autoescape=False,  # 提示词不是 HTML
+    cache_size=0 if settings.is_debug else 400,  # dev 不缓存,改了即时生效
 )
 
 
@@ -568,33 +635,6 @@ def get_prompt(name: str) -> str:
     return source
 ```
 
-### `src/myproj/core/paths.py`
-
-```python
-"""类型化路径。两类分开:
-
-- 包内自带资源(随发行物出厂的只读文件):用 importlib.resources 定位。
-- 运行期可写目录(data/logs):从 settings 取,不写在包代码旁边。
-"""
-from importlib.resources import files
-from pathlib import Path
-
-from .settings import settings
-
-_PKG = __name__.split(".")[0]  # 顶层包名,重命名安全
-
-DATA_DIR: Path = settings.data_dir
-LOG_DIR: Path = settings.log_dir
-
-
-def resource_path(relative: str) -> Path:
-    """包内自带资源的路径(假设文件系统安装,如 Docker/服务器部署)。
-
-    zip 安装场景请改用 importlib.resources.as_file 上下文管理器。
-    """
-    return Path(str(files(_PKG))) / relative
-```
-
 ### `src/myproj/core/logging.py`
 
 ```python
@@ -604,10 +644,11 @@ def resource_path(relative: str) -> Path:
 绝不在本模块之外配置日志(不 basicConfig、不加 handler、不在 import 时配置)。
 `setup_logging()` 由入口在启动时调用一次,幂等。
 """
+
 import logging
 from logging.config import dictConfig
 
-from .settings import settings
+from myproj.core.settings import settings
 
 _configured = False
 
@@ -637,18 +678,21 @@ def setup_logging() -> None:
 
 ```makefile
 check:                    # agent 每次改动后跑这条
-	ruff format --check .
-	ruff check .
-	mypy .
-	CI=1 pytest           # CI=1 → beartype 走 On 全量检查
+	uv run ruff format --check .
+	uv run ruff check .
+	uv run mypy .
+	CI=1 uv run pytest    # CI=1 → beartype 走 On 全量检查
 
 dev-test:                 # 本地快速迭代:beartype 走 O1
-	pytest
+	uv run pytest
 
 fmt:
-	ruff format .
-	ruff check --fix .
+	uv run ruff format .
+	uv run ruff check --fix .
 ```
+
+一律走 `uv run`:`uv sync` 之后无需先 activate `.venv`,也不会静默用到全局装的 ruff/mypy/pytest
+(版本一漂,门的结论就不可信)。
 
 - 生产部署:设 `APP_BEARTYPE_ON=false`,beartype 完全不挂载,零开销。
 - 边界安全(LLM/外部输入)始终由 §4 的 pydantic 兜底,与上述开关无关。

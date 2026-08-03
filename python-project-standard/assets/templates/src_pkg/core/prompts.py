@@ -4,17 +4,18 @@
 dev(editable)与生产(wheel)行为一致,不依赖 CWD 或项目根。
 约定:render_prompt("rag/answer", ...) 对应 <pkg>/prompts/rag/answer.md。
 """
+
 from jinja2 import Environment, PackageLoader, StrictUndefined
 
-from .settings import settings
+from __PACKAGE_NAME__.core.settings import settings
 
 _PKG = __name__.split(".")[0]  # 顶层包名,重命名安全
 _loader = PackageLoader(_PKG, "prompts")
 _env = Environment(
     loader=_loader,
-    undefined=StrictUndefined,                      # 缺变量直接报错,而非静默空串
-    autoescape=False,                               # 提示词不是 HTML
-    cache_size=0 if settings.is_debug else 400,     # dev 不缓存,改了即时生效
+    undefined=StrictUndefined,  # 缺变量直接报错,而非静默空串
+    autoescape=False,  # 提示词不是 HTML
+    cache_size=0 if settings.is_debug else 400,  # dev 不缓存,改了即时生效
 )
 
 

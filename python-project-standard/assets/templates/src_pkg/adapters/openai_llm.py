@@ -1,14 +1,16 @@
 """示例真实 adapter:SDK 只在方法内 lazy import,厂商异常归一到 ProviderError。
 
-openai 进可选 extras([project.optional-dependencies] openai);未选此 provider 不需要它。
+运行时:openai 进可选 extras([project.optional-dependencies] openai),未选此 provider 不需要它。
+开发期:dev 组亦装 openai,否则 mypy 看不到 SDK 类型、本文件退化成 Any 而漏检。
 """
-from ..ports.exceptions import ProviderError
-from ..ports.protocols import LLM
+
+from __PACKAGE_NAME__.ports.exceptions import ProviderError
 
 
 class OpenAILLM:
     def complete(self, prompt: str, /) -> str:
-        from openai import OpenAI, OpenAIError  # lazy:未装 SDK 则 ImportError(配置/环境错,响亮上抛)
+        # lazy 导入:未装 SDK 则 ImportError(配置/环境错,响亮上抛)
+        from openai import OpenAI, OpenAIError
 
         try:
             client = OpenAI()

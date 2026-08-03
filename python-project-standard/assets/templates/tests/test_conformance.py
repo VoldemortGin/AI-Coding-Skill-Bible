@@ -3,6 +3,7 @@
 
 真实 adapter 在装了 SDK / 有 key 时加入对应列表;默认只测 Mock。
 """
+
 import pytest
 
 from __PACKAGE_NAME__.adapters.mock import MockEmbedder
