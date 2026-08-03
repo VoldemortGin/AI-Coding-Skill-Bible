@@ -11,8 +11,6 @@
 并创建可导航的领域骨架。之后:cd 进项目 → `uv sync` → `./ci.sh`。
 """
 
-from __future__ import annotations  # 此脚本独立运行,不属于受检包
-
 import argparse
 import stat
 from pathlib import Path

@@ -5,8 +5,6 @@
 最小实现做路径存在性;可扩展到符号级反射解析(改名/删除即红)。
 """
 
-from __future__ import annotations
-
 import re
 from pathlib import Path
 

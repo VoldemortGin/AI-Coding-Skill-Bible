@@ -8,8 +8,6 @@
 这是规范里少数可"硬强制"的部分——其余靠 ci.sh 那条门 + skill 让 AI 默认遵循。
 """
 
-from __future__ import annotations  # 此脚本独立运行,不属于受检包
-
 import ast
 import sys
 import tomllib
@@ -62,15 +60,22 @@ def _find_package(root: Path) -> tuple[Path | None, list[str]]:
 
 
 def _module_has_code(path: Path) -> bool:
+    """模块是否含代码。
+
+    只有「真正的 docstring」不算代码:模块的首个语句且是字符串字面量。
+    其余任何语句都算代码——包括裸常量表达式(如 `42`)、非首语句的裸字符串、
+    `pass`、赋值、import。空文件与纯注释文件解析后 body 为空,不算代码。
+    """
     body = ast.parse(path.read_text(encoding="utf-8")).body
     if not body:
         return False
-    only_docstring = (
-        len(body) == 1
-        and isinstance(body[0], ast.Expr)
-        and isinstance(getattr(body[0], "value", None), ast.Constant)
+    first = body[0]
+    is_docstring = (
+        isinstance(first, ast.Expr)
+        and isinstance(first.value, ast.Constant)
+        and isinstance(first.value.value, str)
     )
-    return not only_docstring
+    return not (is_docstring and len(body) == 1)
 
 
 def _relative_import_lines(path: Path) -> list[int]:

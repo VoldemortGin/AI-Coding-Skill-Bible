@@ -8,14 +8,21 @@
 # 必须先 scaffold 才可解析,由生成项目自己的 ./ci.sh 负责。
 #
 # 工具经 uvx 拉隔离副本:干净机器免预装,也不会误用 Anaconda / 全局那份 ruff/mypy。
-# 不钉版本是有意的——跟模板 dev 组一样不钉,skill 脚本因此和它 scaffold 出的项目
-# 受同一条会移动的标尺约束;工具升级带来的新规则应当在这里先红,而不是流到用户项目里。
+# 版本钉死:门最重要的属性是确定性——「红了就是你的错」。一条会因上游发版而突然变红的门,
+# 只会训练人忽略红灯。想要「新规则先在 skill 里暴露」这个收益,应当靠主动定期升级取得,
+# 而不是靠随机变红。
+# 升级方式:改下面的版本号 → 跑一次本门 → 修掉新规则报出的问题 → 提交。
+# 注意这里只钉本 skill 自检门用的工具;模板 assets/templates/pyproject.toml 的 dev 组
+# 是生成给用户项目的,钉不钉由用户自己决定,不受此处影响。
 set -euo pipefail
+
+RUFF_VERSION="0.16.1"
+MYPY_VERSION="2.3.0"
 
 cd "$(dirname "$0")"
 CONFIG="assets/templates/pyproject.toml"
 
-uvx ruff format --check --config "$CONFIG" scripts/
-uvx ruff check --config "$CONFIG" scripts/
-uvx mypy --strict --config-file "$CONFIG" scripts/
+uvx "ruff@${RUFF_VERSION}" format --check --config "$CONFIG" scripts/
+uvx "ruff@${RUFF_VERSION}" check --config "$CONFIG" scripts/
+uvx "mypy@${MYPY_VERSION}" --strict --config-file "$CONFIG" scripts/
 echo "✓ 全绿"

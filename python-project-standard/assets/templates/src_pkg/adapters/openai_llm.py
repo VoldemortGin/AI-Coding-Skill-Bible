@@ -1,6 +1,7 @@
 """示例真实 adapter:SDK 只在方法内 lazy import,厂商异常归一到 ProviderError。
 
-运行时:openai 进可选 extras([project.optional-dependencies] openai),未选此 provider 不需要它。
+运行时:openai 进可选 extras([project.optional-dependencies] openai),
+未选此 provider 不需要它。
 开发期:dev 组亦装 openai,否则 mypy 看不到 SDK 类型、本文件退化成 Any 而漏检。
 """
 
