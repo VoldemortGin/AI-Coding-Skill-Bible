@@ -11,7 +11,7 @@
 import logging
 from logging.config import dictConfig
 
-from __PACKAGE_NAME__.core.settings import settings
+from __PACKAGE_NAME__.core.settings import get_settings
 
 # 禁记字段:这些一律不进 log(隐私 + 体积)
 SENSITIVE_FIELDS = frozenset(
@@ -25,7 +25,7 @@ def setup_logging() -> None:
     global _configured
     if _configured:
         return
-    level = "DEBUG" if settings.is_debug else "INFO"
+    level = "DEBUG" if get_settings().is_debug else "INFO"
     dictConfig(
         {
             "version": 1,

@@ -15,7 +15,11 @@ _env = Environment(
     loader=_loader,
     undefined=StrictUndefined,  # 缺变量直接报错,而非静默空串
     autoescape=False,  # 提示词不是 HTML
-    cache_size=0 if settings.is_debug else 400,  # dev 不缓存,改了即时生效
+    # 「改了提示词即时生效」来自 Jinja2 的 auto_reload(默认 True:模板 mtime 变了
+    # 就重新编译),**不是**下面这个 cache_size。cache_size 只影响重复渲染的开销。
+    # 注意 is_debug 默认 False,所以默认走的是「400 条缓存 + auto_reload」这一支,
+    # 依旧即时生效。别把功劳记在没干活的旋钮上。
+    cache_size=0 if settings.is_debug else 400,
 )
 
 

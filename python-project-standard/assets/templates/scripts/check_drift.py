@@ -11,11 +11,29 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 COVERS = re.compile(r"^\s*covers:\s*(.+)$", re.MULTILINE)
 
+# 只扫本仓库自己的文档。少一个目录就会假红:依赖树里随便哪个包的 README 带一行
+# `covers:`,都会被当成本项目的漂移报出来,而你对它无能为力。
+SKIP_DIRS = frozenset(
+    {
+        ".git",
+        ".venv",
+        "venv",
+        "node_modules",
+        "site-packages",
+        ".mypy_cache",
+        ".ruff_cache",
+        ".pytest_cache",
+        ".tox",
+        "build",
+        "dist",
+    }
+)
+
 
 def main() -> int:
     problems: list[str] = []
     for md in ROOT.rglob("*.md"):
-        if any(part in {".git", "node_modules"} for part in md.parts):
+        if any(part in SKIP_DIRS for part in md.parts):
             continue
         for m in COVERS.finditer(md.read_text(encoding="utf-8")):
             for raw in m.group(1).split(","):

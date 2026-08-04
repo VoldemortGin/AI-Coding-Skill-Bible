@@ -25,4 +25,7 @@ CONFIG="assets/templates/pyproject.toml"
 uvx "ruff@${RUFF_VERSION}" format --check --config "$CONFIG" scripts/
 uvx "ruff@${RUFF_VERSION}" check --config "$CONFIG" scripts/
 uvx "mypy@${MYPY_VERSION}" --strict --config-file "$CONFIG" scripts/
+# 附录漂移守卫:references/standard.md 的附录代码块必须与 assets/templates/ 逐字一致。
+# 这类漂移不会让任何测试变红,只会让照着文档写的人(和 AI)按一份已不存在的代码干活。
+uv run --no-project --python 3.13 python scripts/check_appendix_sync.py
 echo "✓ 全绿"

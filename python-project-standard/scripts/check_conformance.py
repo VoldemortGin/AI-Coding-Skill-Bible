@@ -4,39 +4,45 @@
 用法:
     python check_conformance.py [PROJECT_ROOT]   # 默认当前目录
 
-退出码非 0 表示有违规;适合放进 CI 或 pre-commit。
+退出码非 0 表示有违规;由项目的 ci.sh 调用(`make hooks` 可把那条门钉进 git pre-push)。
 这是规范里少数可"硬强制"的部分——其余靠 ci.sh 那条门 + skill 让 AI 默认遵循。
+
+只依赖标准库,接受项目根参数,可独立运行:scaffold.py 会把本文件复制进生成项目的
+scripts/,由那个项目的 ci.sh 调用。skill 里这份是源,项目里那份是快照。
+不挂进门的检查器等于不存在——所以生成项目的 ci.sh 里必须有它。
 """
 
 import ast
+import re
 import sys
 import tomllib
 from pathlib import Path
 
-# 厂商 / 重型 SDK 黑名单:这些只允许出现在 adapters/ 下(核心与领域代码零 SDK import)
-SDK_DENYLIST = frozenset(
-    {
-        "openai",
-        "anthropic",
-        "cohere",
-        "voyageai",
-        "mistralai",
-        "google",
-        "qdrant_client",
-        "pinecone",
-        "weaviate",
-        "chromadb",
-        "pymilvus",
-        "lancedb",
-        "transformers",
-        "sentence_transformers",
-        "torch",
-        "vllm",
-        "langchain",
-        "llama_index",
-        "boto3",
-    }
-)
+# 发行名 → import 名的已知例外(其余按 PEP 503 规范化后即是 import 名)
+_DIST_IMPORT_ALIASES: dict[str, frozenset[str]] = {
+    "pyyaml": frozenset({"yaml"}),
+    "pillow": frozenset({"PIL"}),
+    "beautifulsoup4": frozenset({"bs4"}),
+    "python_dotenv": frozenset({"dotenv"}),
+    "python_dateutil": frozenset({"dateutil"}),
+    "scikit_learn": frozenset({"sklearn"}),
+    "opencv_python": frozenset({"cv2"}),
+    "protobuf": frozenset({"google"}),
+    "attrs": frozenset({"attr", "attrs"}),
+    "setuptools": frozenset({"setuptools", "pkg_resources"}),
+    "zope_interface": frozenset({"zope"}),
+}
+
+_REQUIREMENT_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*")
+
+
+def _import_names_of(requirement: str) -> frozenset[str]:
+    """把一条依赖声明(如 `pydantic-settings[yaml]>=2`)映射成它可能的 import 名。"""
+    m = _REQUIREMENT_NAME.match(requirement.strip())
+    if not m:
+        return frozenset()
+    canon = re.sub(r"[-_.]+", "_", m.group(0)).lower()
+    return _DIST_IMPORT_ALIASES.get(canon, frozenset()) | {canon}
 
 
 def _find_package(root: Path) -> tuple[Path | None, list[str]]:
@@ -103,6 +109,34 @@ def _first_party_import_lines(path: Path, package: str) -> list[int]:
     return sorted(lines)
 
 
+def _installs_beartype_hook(path: Path) -> bool:
+    """语法树里是否真有一次 beartype_this_package(...) 调用。
+
+    不用字符串匹配:注释掉的 hook、docstring 里提到的名字都会骗过 grep,
+    而"hook 被注释掉"恰恰是这条检查最该抓的那种失效。
+    """
+    for n in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        if not isinstance(n, ast.Call):
+            continue
+        f = n.func
+        name: str | None = None
+        if isinstance(f, ast.Name):
+            name = f.id
+        elif isinstance(f, ast.Attribute):
+            name = f.attr
+        if name == "beartype_this_package":
+            return True
+    return False
+
+
+def _toplevel_function_lines(path: Path) -> list[int]:
+    """模块顶层定义的函数行号(不含嵌套在类/函数里的)。"""
+    body = ast.parse(path.read_text(encoding="utf-8")).body
+    return [
+        n.lineno for n in body if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef)
+    ]
+
+
 def _imported_top_modules(path: Path) -> set[str]:
     tree = ast.parse(path.read_text(encoding="utf-8"))
     mods: set[str] = set()
@@ -117,14 +151,40 @@ def _imported_top_modules(path: Path) -> set[str]:
 
 def check(root: Path) -> list[str]:
     problems: list[str] = []
+
+    # 先读 pyproject:运行时依赖清单是下面「封闭式 import 白名单」的输入
+    runtime_deps: list[str] = []
+    pyproject = root / "pyproject.toml"
+    if not pyproject.is_file():
+        problems.append("缺少 pyproject.toml。")
+    else:
+        data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
+        if data.get("tool", {}).get("mypy", {}).get("strict") is not True:
+            problems.append("pyproject [tool.mypy] 未设 strict = true。")
+        project = data.get("project")
+        if isinstance(project, dict):
+            declared = project.get("dependencies")
+            if isinstance(declared, list):
+                runtime_deps = [d for d in declared if isinstance(d, str)]
+
     pkg, pkg_problems = _find_package(root)
     problems.extend(pkg_problems)
 
     if pkg is not None:
         init = pkg / "__init__.py"
-        text = init.read_text(encoding="utf-8")
-        if "beartype_this_package" not in text and "beartype.claw" not in text:
-            problems.append(f"{init.relative_to(root)} 未安装 beartype claw hook。")
+        if not _installs_beartype_hook(init):
+            problems.append(
+                f"{init.relative_to(root)} 未安装 beartype claw hook:"
+                "语法树里找不到 beartype_this_package(...) 调用"
+                "(注释掉、只在 docstring 里提到都不算)。"
+            )
+        if lines := _toplevel_function_lines(init):
+            where = ", ".join(map(str, lines))
+            problems.append(
+                f"{init.relative_to(root)} 在顶层定义了函数(行 {where}):"
+                "hook 安装时本文件已在执行中,这里定义的函数**永远不会被 instrument**。"
+                "顶层 __init__.py 只放 hook 和 re-export,函数请挪进子模块。"
+            )
 
         core = pkg / "core"
         if not core.is_dir():
@@ -157,17 +217,26 @@ def check(root: Path) -> list[str]:
                     f"包内一律用绝对导入 from {pkg.name}.X import Y。"
                 )
 
-        # 模型无关:厂商 SDK 只允许在 adapters/ 下出现
+        # 模型无关:adapters/ 之外的 import 面是**封闭**的白名单,不是厂商黑名单。
+        # 白名单 = 标准库 + 本包自身 + pyproject [project.dependencies] 的运行时依赖。
+        # 黑名单永远漏(下一个新 SDK 没人登记就畅通无阻);封闭式则默认拒绝:
+        # 厂商 SDK 放 optional-dependencies,自然不在白名单里,一出现在 adapters/ 外就红。
+        allowed = set(sys.stdlib_module_names) | {pkg.name}
+        for dep in runtime_deps:
+            allowed |= _import_names_of(dep)
+
         adapters = pkg / "adapters"
         for py in pkg.rglob("*.py"):
             if py.is_relative_to(adapters):
-                continue  # 在 adapters/ 下,允许 import SDK
-            leaked = _imported_top_modules(py) & SDK_DENYLIST
+                continue  # 在 adapters/ 下,允许(且应当 lazy)import 厂商 SDK
+            leaked = sorted(_imported_top_modules(py) - allowed)
             if leaked:
                 problems.append(
-                    f"{py.relative_to(root)} import 了厂商 SDK {sorted(leaked)}:"
-                    "SDK 只允许在 adapters/ 下"
-                    "(核心/领域代码零 SDK,经 ports/ 的 Protocol 调用)。"
+                    f"{py.relative_to(root)} 导入了白名单外的顶层包 {leaked}:"
+                    "adapters/ 之外只允许标准库、本包自身,以及 pyproject "
+                    "[project.dependencies] 里声明的运行时依赖。厂商 SDK 请进 "
+                    "[project.optional-dependencies],并只在 adapters/ 下 lazy import,"
+                    "核心/领域代码经 ports/ 的 Protocol 调用。"
                 )
 
     # 仓库根锚点:core/settings.py 的 ROOT_DIR 从 CWD 向上找这个标记文件,缺了就抛错
@@ -175,14 +244,6 @@ def check(root: Path) -> list[str]:
         problems.append(
             "缺少 .project-root:它标记仓库根,core/settings.py 靠它定位 ROOT_DIR。"
         )
-
-    pyproject = root / "pyproject.toml"
-    if not pyproject.is_file():
-        problems.append("缺少 pyproject.toml。")
-    else:
-        data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
-        if data.get("tool", {}).get("mypy", {}).get("strict") is not True:
-            problems.append("pyproject [tool.mypy] 未设 strict = true。")
 
     return problems
 

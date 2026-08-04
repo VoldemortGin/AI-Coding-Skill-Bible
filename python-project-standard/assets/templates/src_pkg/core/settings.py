@@ -8,6 +8,7 @@ beartype 叶子约束:本模块不得 import 任何本项目内、希望被检�
 """
 
 import os
+from functools import lru_cache
 from importlib.resources import files
 from pathlib import Path
 
@@ -30,9 +31,21 @@ def _find_project_root() -> Path:
     非源码部署(wheel / 容器)或需要在项目树外运行时,用 APP_ROOT_DIR 显式指定。
     注意 APP_ROOT_DIR 不是 Settings 的字段(ROOT_DIR 在 Settings 实例化之前就要用),
     只能在这里直接 os.getenv 读;前缀 APP_ 只是与 Settings 的 env_prefix 保持一致。
+
+    APP_ROOT_DIR 只校验「存在且是目录」,**不要求它含 .project-root**:
+    wheel / 容器部署里根本没有那个标记文件(它只在仓库根、不进 wheel),
+    这正是这个逃生口存在的意义。但路径本身写错必须当场炸——否则 configs/ 读不到、
+    data/ 与 logs/ 悄悄写去别处,配置静默退化成一堆默认值而没人发现。
     """
     if env_root := os.getenv("APP_ROOT_DIR"):
-        return Path(env_root).resolve()
+        root = Path(env_root).resolve()
+        if not root.is_dir():
+            raise RuntimeError(
+                f"APP_ROOT_DIR={env_root!r} 指向的路径不存在或不是目录"
+                f"(解析为 {root})。\n请把它设成一个已存在的目录的绝对路径"
+                "——ROOT_DIR 由它决定,configs/ data/ logs/ 都相对它解析。"
+            )
+        return root
     cwd = Path.cwd()
     # cwd 自身必须参与匹配:在仓库根运行时,锚就在当前目录而不在 parents 里
     for parent in [cwd, *cwd.parents]:
@@ -86,7 +99,10 @@ class Settings(BaseSettings):
         dotenv_settings: PydanticBaseSettingsSource,
         file_secret_settings: PydanticBaseSettingsSource,
     ) -> tuple[PydanticBaseSettingsSource, ...]:
-        # 优先级从高到低:构造参数 > 环境变量 > .env > yaml > secrets
+        # 优先级从高到低:构造参数 > 环境变量 > .env > yaml > secrets。
+        # 末位的 file_secret_settings 只有在 model_config 设了 secrets_dir 时才读文件;
+        # 本模板没设,所以它当前是 no-op —— 留在链尾是为了「要用 Docker secrets
+        # 时只需加一行 secrets_dir」,而不是它现在在起作用。
         return (
             init_settings,
             env_settings,
@@ -96,7 +112,26 @@ class Settings(BaseSettings):
         )
 
 
-settings = Settings()
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    """配置的访问器:进程级单例,但**可测**。
+
+    运行期读配置的代码一律走这里,别捕获模块级的 `settings`——那个实例在 import
+    期就冻结了,测试里 `monkeypatch.setenv(...)` 对它毫无作用,于是「不同配置 /
+    不同 provider」这一整类分支根本测不到。
+
+    测试要换配置:设好环境变量后 `get_settings.cache_clear()`,下次调用即按新环境
+    重建(模板 tests/conftest.py 的 override_settings fixture 就是这么做的)。
+    """
+    return Settings()
+
+
+settings = get_settings()
+"""模块级单例:专供 import 期使用者。
+
+包 `__init__.py` 的 beartype hook 在 import 期读 `settings.beartype_on`,那时既不
+可能也不需要覆盖配置,用单例最省事。**运行期**的读取请改用 `get_settings()`。
+"""
 
 _PKG = __name__.split(".")[0]  # 顶层包名,重命名安全
 
