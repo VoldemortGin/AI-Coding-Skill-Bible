@@ -32,7 +32,7 @@ python scripts/scaffold.py <package_name> --target <dir> --domains ingestion ret
 
 This mirrors `assets/templates/` into a conforming project (src layout, `core/`, `ports/`+`adapters/`, prompts, CLAUDE.md, ADR, `ci.sh`, drift check, smoke/conformance/settings tests) and substitutes `__PACKAGE_NAME__`. Each domain package also gets a `README.md` carrying a working `covers:` frontmatter, so the drift guard has something real to protect. When adapting an existing repo, copy from `assets/templates/` by hand and replace every `__PACKAGE_NAME__` (the Python modules use absolute imports, so the name appears in their import lines too).
 
-Then: `uv sync` once (editable install), and `./ci.sh` (or `make check`) **from the repo root** to verify. The package ships a `[project.scripts]` console script, so `uv run <package_name>` is a valid "enter through the package" entry point alongside `python -m <pkg>.cli`.
+Then: `uv sync` once (editable install), commit the generated `uv.lock`, and run `./ci.sh` (or `make check`) **from the repo root** to verify. All project tools run through `uv run --locked`, so lint, format, types, and tests use the versions resolved in that lock rather than a global installation. The package ships a `[project.scripts]` console script, so `uv run <package_name>` is a valid "enter through the package" entry point alongside `python -m <pkg>.cli`.
 
 ## When working on existing code
 
@@ -45,6 +45,20 @@ python scripts/check_conformance.py <project_root>
 It checks the mechanically enforceable invariants via **AST** (src layout, real package name, a real `beartype_this_package(...)` call in the package `__init__.py`, no functions defined in that top-level `__init__.py`, `core/__init__.py` empty, `settings.py` is a leaf, **no relative imports inside the package**, **a closed-set import whitelist outside `adapters/`**, the `.project-root` marker exists, and that `[tool.mypy] strict = true` is present in `pyproject.toml`). Note the last one is a **config-presence check — it does not run mypy**; the gate does that. Everything else is enforced by the gate and by applying the standard.
 
 Scaffolding copies this script into the generated project's `scripts/` and its `ci.sh` calls it — an unchecked checker is no checker: with it outside the gate, deleting the beartype hook entirely still leaves `./ci.sh` green.
+
+### Ruff-first edit loop
+
+Run the project's single write-capable cleanup entry from the repo root before hand-editing mechanical style:
+
+```bash
+make fmt
+```
+
+It runs the locked Ruff in the required order: `ruff check --fix --no-unsafe-fixes --exit-zero .` first, then `ruff format .`. The lint pass applies only Ruff's safe fixes, including enabled `I` import sorting and safe `UP` modernization; `--exit-zero` lets formatting continue when unfixable diagnostics remain and is never used by the quality gate. The formatter then normalizes layout produced by those fixes. Never make the model spend tokens adjusting whitespace, quotes, line wrapping, or import order.
+
+After that pass, the model handles only diagnostics Ruff could not safely resolve: semantics, types, API contracts, architecture, and tests. Do not enable `--unsafe-fixes` in the default workflow, promote unsafe rules to safe, or silence a diagnostic with `noqa`, ignore lists, or by disabling the rule. If an exceptional suppression is truly required, it must be narrow, coded, and justified under the existing debt rules rather than used as cleanup.
+
+Finish with `./ci.sh`. That gate is deliberately read-only: `ruff format --check`, `ruff check --no-fix`, mypy, structural/drift checks, and pytest. CI and pre-push call the same entry and never rewrite source. Ruff's formatter does not sort imports, so lint fixes must run before formatting; the configured lint set also avoids the rules Ruff documents as incompatible with its formatter.
 
 ## The non-negotiables
 
@@ -62,7 +76,7 @@ Full rationale in `references/standard.md`.
 
 6. **No silent failures.** beartype violations, Jinja2 `StrictUndefined`, normalized provider errors — all prefer a loud, located failure over silently-wrong behavior. No bare `except`, no `except Exception` (ruff `E722` + `BLE`).
 
-7. **Completion = one zero-warning gate, the agent's only correctness judge.** `./ci.sh` runs `ruff format --check` → `ruff check` → `mypy` → `check_conformance.py` → `check_drift.py` → `pytest` (beartype + smoke + `filterwarnings=["error"]`), `set -euo pipefail`. **Always run it from the repo root** — from a deep subdirectory pytest collects 0 tests and prints "no tests ran", which reads as "not red" while nothing was tested (`tests/conftest.py` guards this, but only when it gets loaded at all). Run it after every change; fix until green; never "looks fine, commit". Pin it with `make hooks`, which installs a git `pre-push` hook that just `exec ./ci.sh`. **No `.pre-commit-config.yaml` ships, deliberately** — a second framework means a second list of "which checks to run" drifting against `ci.sh`, and its mirrors pin their own ruff/mypy versions against the ones in `[dependency-groups]`, producing green-locally/red-in-CI. The gate must be one thing.
+7. **Completion = one zero-warning, read-only gate, the agent's only correctness judge.** `./ci.sh` runs the locked toolchain as `ruff format --check` → `ruff check --no-fix` → `mypy` → `check_conformance.py` → `check_drift.py` → `pytest` (beartype + smoke + `filterwarnings=["error"]`), `set -euo pipefail`. **Always run it from the repo root** — from a deep subdirectory pytest collects 0 tests and prints "no tests ran", which reads as "not red" while nothing was tested (`tests/conftest.py` guards this, but only when it gets loaded at all). Run `make fmt` before the gate, then fix remaining semantic/type/test failures until green; never "looks fine, commit". Pin the gate with `make hooks`, which installs a git `pre-push` hook that just `exec ./ci.sh`. **No `.pre-commit-config.yaml` ships, deliberately** — a second framework means a second list of "which checks to run" drifting against `ci.sh`, and its mirrors pin their own ruff/mypy versions against the ones in `[dependency-groups]`, producing green-locally/red-in-CI. The gate must be one thing.
 
    Lint selection backs the prose rules with actual gates: `BLE` (no `except Exception` catch-all — rule 5's "never"), `PGH` (no blanket `type: ignore`/`noqa`), `T20` (no `print` — "library code only `getLogger`"), and `flake8-tidy-imports` `ban-relative-imports = "all"` (rule: absolute imports, now caught by ruff as well as the conformance checker, and in `tests/`/`scripts/` too). The single `T20` exemption is `per-file-ignores` for `scripts/*.py` — the gate checkers are a CLI layer whose output contract *is* stdout. That is a directory-scoped config decision, not a scattering of `noqa` comments; `src/` (including `cli.py`, which logs instead) gets no exemption.
 
@@ -111,4 +125,4 @@ The model-agnostic layer, ADRs, and drift guards are real overhead — overkill 
 - `scripts/scaffold.py` — generate a conforming new project.
 - `scripts/check_conformance.py` — verify structural invariants (AST-based; incl. the closed-set import whitelist outside `adapters/`). Source of truth here; `scaffold.py` copies it into each generated project's `scripts/`, where that project's `ci.sh` runs it.
 - `scripts/check_appendix_sync.py` — guards the appendix above against drift: every appendix code block must be **byte-identical** to its `assets/templates/` counterpart (normalizing `__PACKAGE_NAME__` ↔ `myproj`). This drift turns no test red — it just makes everyone reading the doc write against code that no longer exists — and it has already happened twice here, so it is mechanized rather than remembered.
-- `ci.sh` — this skill's own gate: run `./ci.sh` in the skill directory to hold `scripts/` to the very rules this standard prescribes (`ruff format --check` + `ruff check` + `mypy --strict`) and to run the appendix-sync check, reading the rules straight out of `assets/templates/pyproject.toml` so there is no second config to drift. Tools come from `uvx`, so no preinstall and no accidental global/Anaconda toolchain. Run it after touching any of those scripts **or the appendix**.
+- `ci.sh` — this skill's own read-only gate: run `./ci.sh` in the skill directory to hold `scripts/` to the very rules this standard prescribes (`ruff format --check` + `ruff check --no-fix` + `mypy --strict`) and to run the appendix-sync check, reading the rules straight out of `assets/templates/pyproject.toml` so there is no second config to drift. Its Ruff/mypy `uvx` versions are explicitly pinned, so no preinstall and no accidental global/Anaconda toolchain. Run it after touching any of those scripts **or the appendix**.

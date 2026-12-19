@@ -27,16 +27,34 @@ AI agent 自主编码的瓶颈是**反馈信号的质量**。动态 Python 信�
 
 整个自动化的核心原语是**一条命令**,把所有检查串起来、输出机器可读结果。agent 每改一次代码就跑一次,解析错误,修复,重复,直到全绿——这一步不需要人介入。
 
-按"快→慢"排,让 agent 尽早拿到反馈:
+先把机械修改交给项目锁定的 Ruff,而不是让 agent 逐行改格式:
+
+```bash
+make fmt
+```
+
+这是唯一写入式清理入口,固定顺序是 `ruff check --fix --no-unsafe-fixes --exit-zero .` →
+`ruff format .`:前者只应用 Ruff 标为 safe 的修复(包括已启用的 `I` import 排序与安全的
+`UP` 现代化);`--exit-zero` 只让后续 formatter 在仍有不可修复诊断时也能运行,绝不用于质量门。
+后者再统一空格、引号、缩进与折行。Ruff formatter 本身不排序 import,
+而 lint fix 可能产生需要重新格式化的代码,所以顺序不能倒。agent 不手调这些机械样式;
+只处理 Ruff 无法安全解决的语义、类型、API、架构与测试问题。
+
+默认流程**不启用 `--unsafe-fixes`**,也不把 unsafe 规则提升为 safe。不能靠 `noqa`、ignore
+列表或关闭规则来消警告;真正需要的窄范围抑制仍按本规范既有的「错误码 + 理由 + 技术债」
+要求处理。lint 选择也避开 Ruff 官方列明与 formatter 冲突的样式规则:实质性 pycodestyle
+检查选 `E4`/`E7`/`E9`,机械布局交给 formatter;`I` 与 `UP` 继续启用。
+
+写入式清理后才跑只读质量门。按"快→慢"排,让 agent 尽早拿到反馈:
 
 1. `ruff format --check` —— 格式
-2. `ruff check` —— lint。选进来的规则集是把本规范的散文条款逐条兑成门禁:`ANN`(强制类型注解)、`TID251`(禁 `from __future__ import annotations`)、`TID252`(包内禁相对导入,§7.1)、`BLE`(禁 `except Exception` 兜底,§9)、`T20`(禁 `print`,§7.4 的"库代码只 getLogger")、`PGH`(禁裸 `type: ignore` / `noqa`)。**唯一豁免是 `scripts/*.py` 的 `T20`**——门检查器是命令行工具层,它的输出契约就是 stdout;那是按目录划定的配置,不是散落的 `noqa`
+2. `ruff check --no-fix` —— lint,只报告不改源码。选进来的规则集是把本规范的散文条款逐条兑成门禁:`ANN`(强制类型注解)、`TID251`(禁 `from __future__ import annotations`)、`TID252`(包内禁相对导入,§7.1)、`BLE`(禁 `except Exception` 兜底,§9)、`T20`(禁 `print`,§7.4 的"库代码只 getLogger")、`PGH`(禁裸 `type: ignore` / `noqa`)。**唯一豁免是 `scripts/*.py` 的 `T20`**——门检查器是命令行工具层,它的输出契约就是 stdout;那是按目录划定的配置,不是散落的 `noqa`
 3. `mypy` —— 静态类型(全分支)
 4. `scripts/check_conformance.py` —— 结构不变量(beartype hook、零 SDK 外泄、绝对导入、`core/` 叶子约束)
 5. `scripts/check_drift.py` —— 文档漂移
 6. `pytest`(beartype 激活)—— 运行时类型 + 行为
 
-具体命令见[附录](#附录配置与样板)。结构检查器随项目出厂(scaffold 会把它复制进项目 `scripts/`)并挂在门里——**不挂进门的检查器等于不存在**:实测把 beartype hook 整段删掉,只要检查器不在门里,`./ci.sh` 照样全绿。**禁止**让 agent 用零散的、需人工判读的检查方式;必须收敛到这一条命令。它是 agent 唯一的正确性判据,不允许"看起来没问题就提交"。
+具体命令见[附录](#附录配置与样板)。首次 `uv sync` 生成后应提交 `uv.lock`;此后 `make fmt` 与 `./ci.sh` 都通过 `uv run --locked` 使用该项目锁定的工具版本。结构检查器随项目出厂(scaffold 会把它复制进项目 `scripts/`)并挂在门里——**不挂进门的检查器等于不存在**:实测把 beartype hook 整段删掉,只要检查器不在门里,`./ci.sh` 照样全绿。**禁止**让 agent 用零散的、需人工判读的检查方式;必须收敛到这一条命令。它是 agent 唯一的正确性判据,不允许"看起来没问题就提交"。
 
 ---
 
@@ -187,7 +205,7 @@ editable 安装不拷贝代码,而是让 `import myproj` 直接指向你的 `src
 ```bash
 uv sync                       # 一次性:建环境 + editable 安装本项目
 uv run python -m myproj.cli   # 直接跑实时源码
-uv run pytest                 # 跑测试,同样实时
+uv run --locked pytest        # 跑测试,同样实时;工具版本来自 uv.lock
 ```
 
 **只有改了依赖(`uv add` 某个库)才需要重新同步;改自己的代码永远不用。**
@@ -314,7 +332,7 @@ ruff/mypy 版本,与 `[dependency-groups]` 里的版本对不上,于是"本地�
 **tests/**
 
 ```bash
-uv run pytest            # 必须在仓库根跑
+uv run --locked pytest   # 必须在仓库根跑;工具版本来自 uv.lock
 ```
 
 - **`pytest` 和 `./ci.sh` 一律从仓库根跑。** 在深子目录里跑(如 `cd src/myproj && pytest`)会收集到 **0 个用例**、只打一行 "no tests ran" 就结束(exit 5)——看着不像红,实则什么都没测,是这套流程里最容易骗过 agent 的失效模式。`tests/conftest.py` 里有一条守卫:CWD 不含 `.project-root`(且未设 `APP_ROOT_DIR`)就 `pytest.UsageError` 当场失败。但要注意它**只在 conftest 被加载时生效**——从 `src/` 深处跑时 tests/ 根本没被收集,守卫也不会加载,所以这条纪律仍需人和 agent 自己守:**永远在仓库根跑门**。
@@ -449,7 +467,7 @@ Prompt 是软约束,温度/越狱/长上下文都能绕过;只有沉到代码的
   ```
 
   等价的单条写法是 `covers: docs/adr`。检查器扫全仓库的 `*.md`(跳过 `.git`/`.venv`/`node_modules` 等,否则**依赖树里任何一个带 `covers:` 的包 README 都会让你假红**),逐条 `(ROOT / path).exists()`,有失效即列出并退出 1。scaffold 生成的每个 `src/<pkg>/<domain>/README.md` 都自带一份可用的 frontmatter 作范例。
-- **本规范自己的工具脚本也受同一条门约束(`python-project-standard/ci.sh`)。** 在 skill 目录跑 `./ci.sh`,对 `scripts/`(`scaffold.py` / `check_conformance.py` / `check_appendix_sync.py`)执行 `ruff format --check` + `ruff check` + `mypy --strict`。规则不另立一份——`--config` / `--config-file` 直接指向 `assets/templates/pyproject.toml`,即被 scaffold 出去的项目所用的同一份配置,两边不可能各自漂移。工具经 `uvx` 拉隔离副本,干净机器免预装,也不会误用全局/Anaconda 那份。教一套做另一套是规范腐烂的起点,所以这件事交给机器而不是自觉。
+- **本规范自己的工具脚本也受同一条门约束(`python-project-standard/ci.sh`)。** 在 skill 目录跑 `./ci.sh`,对 `scripts/`(`scaffold.py` / `check_conformance.py` / `check_appendix_sync.py`)执行 `ruff format --check` + `ruff check --no-fix` + `mypy --strict`。规则不另立一份——`--config` / `--config-file` 直接指向 `assets/templates/pyproject.toml`,即被 scaffold 出去的项目所用的同一份配置,两边不可能各自漂移。工具经版本明确钉住的 `uvx` 拉隔离副本,干净机器免预装,也不会误用全局/Anaconda 那份。教一套做另一套是规范腐烂的起点,所以这件事交给机器而不是自觉。
 - **文档里贴的样板代码也要机械对齐(`scripts/check_appendix_sync.py`,挂在同一条门里)。** 本文附录的代码块必须与 `assets/templates/` 下**发货的那一份逐字一致**(比对时把 `__PACKAGE_NAME__` 归一成 `myproj`),不一致就退出 1 并指出是哪一块、差在第几行。这是"文档漂移"里最贵的一类:两处各自演进后,照着附录写的人和 AI 会按一份**已经不存在**的代码干活,而它不会让任何测试变红。实测这类漂移在本仓库已发生过两次(附录的 `logging.py` 缺了 §10 正在引用的 `SENSITIVE_FIELDS` / `log_provenance()`),所以别靠"记得同步",靠机器。
 - **自描述工件从真实代码派生。** 架构/拓扑图从真实接线内省派生而非手画;手维护的图必然腐烂,而腐烂的图比没有更危险——会自信地误导后续 agent。
 - **分层上下文,而非一份大文档读到底(`CLAUDE.md`)。** 根级只放"路由表"(硬约束 + 去哪找)、领域子树放就近的简短契约、深挖文档靠 grep、生成物单独成区并 git-ignore。上下文窗口稀缺,"什么都塞"稀释信号。
@@ -529,12 +547,17 @@ enable_error_code = ["ignore-without-code"]
 [tool.ruff]
 target-version = "py313"
 src = ["src", "tests"]
+# `ruff check --fix` 只准应用 safe fixes；unsafe fix 可能改变运行时语义或删注释，
+# 必须由人单独审阅，不进入默认自动化工作流。
+unsafe-fixes = false
 
 [tool.ruff.lint]
 # BLE:禁 `except Exception` 兜底(standard.md §9 的「严禁」,不能只写在文档里)
 # PGH:blanket-type-ignore / blanket-noqa,补 ruff 侧的「压制必须带错误码」
 # T20:禁 print,兑现「库代码只 getLogger」(§7.4);例外见 per-file-ignores
-select = ["E", "F", "I", "UP", "ANN", "B", "SIM", "RUF", "TID", "BLE", "PGH", "T20"]
+# E4/E7/E9 保留实质性 pycodestyle 诊断，把空格、缩进、引号、换行交给 formatter；
+# 避开 Ruff 官方列出的 formatter 冲突规则。I 负责 import 排序，UP 负责安全现代化。
+select = ["E4", "E7", "E9", "F", "I", "UP", "ANN", "B", "SIM", "RUF", "TID", "BLE", "PGH", "T20"]
 
 [tool.ruff.lint.flake8-tidy-imports]
 # 包内禁相对导入(§7.1)。check_conformance.py 也查这条,但 ruff 反馈更快、
@@ -866,11 +889,11 @@ check:                    # 完整门禁(唯一正确性判据);也可直接 ./c
 	./ci.sh
 
 dev-test:                 # 本地快速迭代:只跑测试,不跑 lint/漂移(完整判据仍是 ./ci.sh)
-	uv run pytest
+	uv run --locked pytest
 
-fmt:
-	uv run ruff format .
-	uv run ruff check --fix .
+fmt:                      # 唯一写入式清理入口:safe lint fixes(含 I/UP)后再 formatter
+	uv run --locked ruff check --fix --no-unsafe-fixes --exit-zero .
+	uv run --locked ruff format .
 
 hooks:                    # 一次性:把同一条门钉在 push 前(不引入 pre-commit 框架)
 	@test -d .git/hooks || { echo "不是 git 仓库(没有 .git/hooks/),先 git init。"; exit 1; }
@@ -892,18 +915,19 @@ hooks:                    # 一次性:把同一条门钉在 push 前(不引入 p
 # 必须从仓库根运行(深子目录下 pytest 会静默收集 0 个用例)。
 set -euo pipefail
 
-# 一律经 `uv run` 落到项目环境:`uv sync` 之后不必先 activate .venv,也不会误用全局工具。
-uv run ruff format --check .
-uv run ruff check .
-uv run mypy .
-uv run python scripts/check_conformance.py .   # 结构不变量(hook / 零 SDK 外泄 / 绝对导入…)
-uv run python scripts/check_drift.py           # 文档/工件漂移守卫
-uv run pytest                                  # 运行时类型(beartype)+ 行为 + 冒烟 + warnings-as-errors
+# CI/完成门只读；写入式清理由 `make fmt` 在门前完成。
+# 一律经项目 uv.lock:`--locked` 禁止命令静默改锁或漂到全局工具版本。
+uv run --locked ruff format --check .
+uv run --locked ruff check --no-fix .
+uv run --locked mypy .
+uv run --locked python scripts/check_conformance.py .   # 结构不变量(hook / 零 SDK 外泄 / 绝对导入…)
+uv run --locked python scripts/check_drift.py           # 文档/工件漂移守卫
+uv run --locked pytest                                  # 运行时类型(beartype)+ 行为 + 冒烟 + warnings-as-errors
 echo "✓ 全绿"
 ```
 
-一律走 `uv run`:`uv sync` 之后无需先 activate `.venv`,也不会静默用到全局装的 ruff/mypy/pytest
-(版本一漂,门的结论就不可信)。
+一律走 `uv run --locked`:首次 `uv sync` 生成并提交 `uv.lock` 后,无需先 activate `.venv`,
+不会静默改锁或用到全局装的 ruff/mypy/pytest(版本一漂,门的结论就不可信)。
 
 - 生产部署:设 `APP_BEARTYPE_ON=false`,beartype 完全不挂载,零开销。
 - 边界安全(LLM/外部输入)始终由 §4 的 pydantic 兜底,与上述开关无关。

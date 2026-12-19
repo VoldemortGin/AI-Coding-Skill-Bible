@@ -108,9 +108,9 @@ def scaffold(package: str, target: Path, domains: list[str]) -> None:
     print(f"✓ 已生成项目:{target}")
     print("  下一步:")
     print(f"    cd {target}")
-    print("    uv sync            # 一次性 editable 安装,之后改 src/ 即时生效")
-    print("    uv run pytest      # 仅测试(必须在仓库根跑)")
-    print("    ./ci.sh            # 完整零警告门(也可 make check)")
+    print("    uv sync            # 一次性 editable 安装;生成后提交 uv.lock")
+    print("    make fmt           # Ruff safe fixes → formatter")
+    print("    ./ci.sh            # 只读零警告门(也可 make check)")
 
 
 def main() -> None:

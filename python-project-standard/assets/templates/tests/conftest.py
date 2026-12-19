@@ -25,7 +25,7 @@ def pytest_configure() -> None:
     raise pytest.UsageError(
         f"pytest 必须从仓库根运行(当前 CWD:{cwd},未找到 .project-root)。\n"
         "深子目录下 pytest 会静默收集 0 个用例。"
-        "请 cd 到仓库根再跑 `uv run pytest` 或 `./ci.sh`。"
+        "请 cd 到仓库根再跑 `uv run --locked pytest` 或 `./ci.sh`。"
     )
 
 
